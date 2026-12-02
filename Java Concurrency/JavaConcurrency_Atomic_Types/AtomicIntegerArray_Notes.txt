@@ -1,0 +1,69 @@
+AtomicIntegerArray - Short Notes
+
+What is AtomicIntegerArray?
+- Thread-safe array of integers
+- Provides atomic operations on individual array elements
+- Each array element can be accessed and updated atomically
+- Part of java.util.concurrent.atomic package
+- Lock-free using CAS (Compare-And-Swap) mechanism
+- Array size is fixed at creation time
+
+Key Methods:
+- get(int index) - read value at index
+- set(int index, int newValue) - set value at index
+- getAndSet(int index, int newValue) - return old value, set new
+- compareAndSet(int index, int expected, int newValue) - update if matches expected
+- lazySet(int index, int newValue) - set with delayed visibility
+- getAndIncrement(int index) - return old value, increment
+- incrementAndGet(int index) - increment, return new value
+- getAndDecrement(int index) - return old value, decrement
+- decrementAndGet(int index) - decrement, return new value
+- getAndAdd(int index, int delta) - return old value, add delta
+- addAndGet(int index, int delta) - add delta, return new value
+- getAndUpdate(int index, IntUnaryOperator) - apply function, return old
+- updateAndGet(int index, IntUnaryOperator) - apply function, return new
+- length() - return array length
+
+Why Use AtomicIntegerArray?
+- Atomic operations on array elements without synchronized
+- Lock-free algorithm using CAS
+- Better performance than synchronized blocks for array access
+- No thread blocking
+- Simple API for atomic array operations
+- Useful for shared arrays in concurrent algorithms
+- Supports atomic read-modify-write on individual elements
+
+When to Use AtomicIntegerArray:
+- Shared arrays in multithreaded applications
+- When individual array elements need atomic access
+- Concurrent algorithms using arrays
+- Statistics collection per index
+- Shared state arrays
+- When you need atomic operations on array elements
+- When performance is critical and contention is moderate
+
+Benefits vs Synchronized Arrays:
+- No thread blocking/waiting
+- Lower overhead for individual element access
+- Better cache performance
+- Avoids deadlocks
+- Simpler code for atomic array operations
+- Non-blocking algorithm
+- Volatile semantics built-in for each element
+
+Limitations:
+- Only works on individual array elements
+- Not suitable for operations spanning multiple elements
+- CAS can fail under high contention (spin loops)
+- Not a replacement for all array synchronization needs
+- Array size fixed at creation
+- Only atomically updates individual elements, not the whole array
+- ABA problem can occur on individual elements
+
+When NOT to Use:
+- Operations involving multiple array elements
+- When you need to lock multiple indices together
+- When operations are not atomic by nature
+- When you need fairness guarantees
+- When you need dynamic array resizing
+- When you need bulk operations on entire array
