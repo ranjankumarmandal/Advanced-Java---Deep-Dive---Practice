@@ -67,3 +67,548 @@ When NOT to Use:
 - When you need fairness guarantees
 - When you need dynamic array resizing
 - When you need bulk operations on entire array
+
+================================================================================
+PART 1: CORE CONCEPTS
+================================================================================
+
+CAS (Compare-And-Swap) for Array Elements:
+-------------------------------------------
+How CAS Works with Array Elements:
+1. Read current value at specific index
+2. Compare with expected value
+3. If matches, update to new value atomically at that index
+4. If doesn't match, operation fails (retry or handle)
+
+CAS Operation Flow:
+- CPU instruction: cmpxchg on x86
+- Atomic: all three steps happen as one indivisible operation
+- Optimistic: assumes no contention, retries if conflict occurs
+- Operates on individual array elements independently
+
+CAS Pseudocode for Array Element:
+```
+boolean compareAndSet(int index, int expected, int newValue) {
+    if (array[index] == expected) {
+        array[index] = newValue;
+        return true;
+    }
+    return false;
+}
+```
+
+Array Element CAS Characteristics:
+- Compares int values at specific index
+- Each index operates independently
+- CAS on one index doesn't affect other indices
+- Can be used for per-element state management
+- Careful with ABA problem on individual elements
+
+Memory Model & Visibility:
+--------------------------
+Happens-Before Relationship:
+- Atomic operations establish happens-before
+- Guarantees visibility across threads
+- No need for volatile separately
+
+Volatile Semantics:
+- AtomicIntegerArray has volatile-like semantics for each element
+- Element writes are immediately visible to other threads
+- Prevents reordering of operations
+- Underlying array elements are volatile
+
+Memory Barrier Effects:
+- StoreStore barrier before write to element
+- StoreLoad barrier after write to element
+- LoadLoad barrier before read from element
+- LoadStore barrier after read from element
+
+Visibility Guarantees:
+- get(index) always sees latest set(index, value) at that index
+- All atomic methods have full visibility per element
+- No stale reads across threads for individual elements
+- Element changes are immediately visible to other threads
+- Each element has independent visibility
+
+Important Note on Array Visibility:
+- AtomicIntegerArray guarantees element visibility
+- Does NOT guarantee visibility of array structure
+- Array length is fixed at creation
+- Each element independently visible
+
+LazySet vs Set:
+---------------
+What is lazySet()?
+- Sets element value without full memory barrier
+- Delayed visibility to other threads
+- Performance optimization
+- Useful when immediate visibility not required
+
+set() Behavior:
+- Full memory barrier
+- Immediate visibility to all threads
+- Happens-before relationship established
+- Slower but safer
+
+lazySet() Behavior:
+- No full memory barrier
+- Visibility delayed (eventually consistent)
+- No happens-before guarantee
+- Faster but less safe
+
+When to Use lazySet():
+- Setting statistics counters
+- Non-critical element updates
+- Performance-critical code where visibility delay acceptable
+- When you control all access patterns
+- For non-critical element updates
+
+When NOT to Use lazySet():
+- When immediate visibility required
+- When other threads depend on immediate element change
+- Critical state transitions
+- When correctness depends on visibility timing
+
+Performance Characteristics:
+----------------------------
+Lock-Free vs Lock-Based:
+- Lock-free: no thread blocking
+- Lock-based: threads can block waiting
+- AtomicIntegerArray: lock-free using CAS per element
+
+Contention Levels:
+- Low contention: excellent performance
+- Medium contention: good performance with retries
+- High contention: performance degrades (spin loops)
+- Contention per index, not whole array
+
+CAS Spin Loop:
+```
+int index = 0;
+while (!compareAndSet(index, expected, newValue)) {
+    expected = get(index);  // re-read current value
+    // retry
+}
+```
+
+Performance Comparison:
+- AtomicIntegerArray vs synchronized array: 2-10x faster (low contention)
+- AtomicIntegerArray vs regular array: thread-safe per element
+- Per-element operations are independent
+
+When CAS Fails:
+- Under high contention on specific index, CAS can fail repeatedly
+- CPU wastes cycles in spin loops
+- Consider backoff strategies
+- Consider synchronized for very high contention on specific index
+
+ABA Problem:
+-----------
+What is ABA Problem with Array Elements?
+- Thread A reads value 10 at index 0
+- Thread B changes index 0 to 20, then back to 10
+- Thread A's CAS succeeds even though value changed
+- Can cause issues if value semantics matter
+
+ABA Problem Example with Array Elements:
+- Initial: array[0] = 10
+- Thread1: reads 10 at index 0, pauses
+- Thread2: changes index 0 to 20, then back to 10
+- Thread1: CAS(10, 30) at index 0 succeeds
+- But 10 is different (was 20 in between)!
+
+When ABA is Not a Problem:
+- When only value identity matters
+- When value doesn't change between A and B
+- When using AtomicIntegerArray for simple counters
+- When ABA doesn't affect correctness
+
+When ABA is a Problem:
+- When value semantics matter
+- When value changes between A and B
+- When version tracking is important
+- When using for linked data structures
+
+Solutions to ABA:
+- Use version numbers in your data
+- Use AtomicStampedArray (custom implementation)
+- Use AtomicReferenceArray with versioned objects
+- Design algorithms to be ABA-safe
+
+Code Examples:
+--------------
+Example 1: Basic Array Operations
+```java
+AtomicIntegerArray array = new AtomicIntegerArray(5);
+
+// Set values
+array.set(0, 10);
+array.set(1, 20);
+array.set(2, 30);
+
+// Get values
+System.out.println("Index 0: " + array.get(0));
+System.out.println("Index 1: " + array.get(1));
+System.out.println("Index 2: " + array.get(2));
+```
+
+Example 2: Get and Set
+```java
+AtomicIntegerArray array = new AtomicIntegerArray(5);
+array.set(0, 10);
+
+int oldValue = array.getAndSet(0, 20);
+// oldValue = 10, array[0] = 20
+
+oldValue = array.getAndSet(1, 30);
+// oldValue = 0, array[1] = 30
+```
+
+Example 3: Compare-And-Set Pattern
+```java
+AtomicIntegerArray array = new AtomicIntegerArray(5);
+array.set(0, 10);
+
+int current = array.get(0);
+int newValue = 20;
+if (array.compareAndSet(0, current, newValue)) {
+    System.out.println("Index 0 updated");
+} else {
+    System.out.println("Index 0 update failed (concurrent modification)");
+}
+```
+
+Example 4: Increment/Decrement
+```java
+AtomicIntegerArray array = new AtomicIntegerArray(5);
+array.set(0, 10);
+
+int newValue = array.incrementAndGet(0);
+// array[0] = 11, returns 11
+
+int oldValue = array.getAndIncrement(1);
+// array[1] = 1, returns 0
+
+newValue = array.decrementAndGet(0);
+// array[0] = 10, returns 10
+
+oldValue = array.getAndDecrement(1);
+// array[1] = 0, returns 1
+```
+
+Example 5: Add Delta
+```java
+AtomicIntegerArray array = new AtomicIntegerArray(5);
+array.set(0, 10);
+
+int result = array.addAndGet(0, 5);
+// array[0] = 15, returns 15
+
+int oldResult = array.getAndAdd(0, 10);
+// array[0] = 25, returns 15
+```
+
+Example 6: Functional Update
+```java
+AtomicIntegerArray array = new AtomicIntegerArray(5);
+array.set(0, 10);
+
+int result = array.updateAndGet(0, x -> x * 2);
+// array[0] = 20, returns 20
+
+int oldResult = array.getAndUpdate(0, x -> x + 5);
+// array[0] = 25, returns 20
+```
+
+Example 7: Per-Index Counter
+```java
+AtomicIntegerArray counters = new AtomicIntegerArray(10);
+
+// Thread 1 increments counter at index 0
+counters.incrementAndGet(0);
+
+// Thread 2 increments counter at index 1
+counters.incrementAndGet(1);
+
+// Thread 3 increments counter at index 0
+counters.incrementAndGet(0);
+
+System.out.println("Counter 0: " + counters.get(0));  // 2
+System.out.println("Counter 1: " + counters.get(1));  // 1
+```
+
+Example 8: Statistics Collection
+```java
+AtomicIntegerArray stats = new AtomicIntegerArray(5);
+
+// Record event type 0
+stats.incrementAndGet(0);
+
+// Record event type 2
+stats.incrementAndGet(2);
+
+// Record event type 0 again
+stats.incrementAndGet(0);
+
+// Get statistics
+for (int i = 0; i < stats.length(); i++) {
+    System.out.println("Event type " + i + ": " + stats.get(i));
+}
+```
+
+Common Patterns:
+---------------
+1. Per-Index Counter Pattern
+   - Use AtomicIntegerArray for multiple independent counters
+   - Each index represents a different counter
+   - Thread-safe per-index operations
+   - Simple and efficient
+
+2. Statistics Collection Pattern
+   - Use AtomicIntegerArray for statistics buckets
+   - Each index represents a category
+   - Increment appropriate index for each event
+   - Thread-safe statistics collection
+
+3. Compare-And-Set for Conditional Update
+   - Read current value at index
+   - Compute new value
+   - Update only if unchanged
+   - Handle CAS failure
+
+4. Functional Update Pattern
+   - Use updateAndGet() for transformations
+   - Apply function atomically
+   - Clean and concise
+   - Function must be side-effect free
+
+5. Bucket Pattern
+   - Use AtomicIntegerArray for buckets
+   - Each bucket is an atomic counter
+   - Useful for histogram, frequency counting
+   - Thread-safe bucket operations
+
+Advanced Usage:
+---------------
+compareAndSet() for Conditional Updates:
+- Ensures update only if value unchanged
+- Common pattern for optimistic locking
+- Thread-safe without locks
+- Returns true if operation succeeded
+
+getAndUpdate() for Transformations:
+- Applies function, returns old value
+- Useful when you need previous value
+- Function must be side-effect free
+- Atomic transformation
+
+updateAndGet() for Transformations:
+- Applies function, returns new value
+- Useful when you need updated value
+- Function must be side-effect free
+- Atomic transformation
+
+Per-Index State Management:
+```java
+AtomicIntegerArray states = new AtomicIntegerArray(5);
+
+public void setState(int index, int newState) {
+    while (true) {
+        int current = states.get(index);
+        if (states.compareAndSet(index, current, newState)) {
+            break;
+        }
+    }
+}
+```
+
+Common Pitfalls:
+----------------
+1. Check-Then-Act Race Condition
+   WRONG:
+   ```java
+   if (array.get(0) == 0) {
+       // Another thread might change here
+       array.set(0, 1);
+   }
+   ```
+   RIGHT:
+   ```java
+   array.compareAndSet(0, 0, 1);
+   ```
+
+2. Ignoring CAS Return Value
+   - Always check return value
+   - Don't assume compareAndSet will succeed
+   - Handle failure appropriately
+
+3. Using lazySet() Incorrectly
+   - Don't use when immediate visibility needed
+   - Can cause subtle bugs
+   - Understand visibility implications
+
+4. Assuming Whole-Array Atomicity
+   - AtomicIntegerArray only atomically updates individual elements
+   - Does NOT make whole array operations atomic
+   - Each element independent
+
+5. Index Out of Bounds
+   - Always check array length
+   - IndexOutOfBoundsException if invalid index
+   - Validate indices before access
+
+6. ABA Problem with Values
+   - Can cause issues with value semantics
+   - Use version tracking if needed
+   - Understand when ABA matters
+
+7. Contention on Single Index
+   - High contention on one index degrades performance
+   - Consider spreading operations across indices
+   - Use backoff strategies
+
+Real-World Use Cases:
+---------------------
+1. Per-Thread Statistics
+   ```java
+   public class ThreadStats {
+       private final AtomicIntegerArray threadCounters;
+
+       public ThreadStats(int numThreads) {
+           this.threadCounters = new AtomicIntegerArray(numThreads);
+       }
+
+       public void recordWork(int threadId) {
+           threadCounters.incrementAndGet(threadId);
+       }
+
+       public int getWorkCount(int threadId) {
+           return threadCounters.get(threadId);
+       }
+   }
+   ```
+
+2. Event Type Counter
+   ```java
+   public class EventCounter {
+       private final AtomicIntegerArray eventCounts;
+
+       public EventCounter(int numEventTypes) {
+           this.eventCounts = new AtomicIntegerArray(numEventTypes);
+       }
+
+       public void recordEvent(int eventType) {
+           eventCounts.incrementAndGet(eventType);
+       }
+
+       public int getEventCount(int eventType) {
+           return eventCounts.get(eventType);
+       }
+   }
+   ```
+
+3. Bucket Histogram
+   ```java
+   public class Histogram {
+       private final AtomicIntegerArray buckets;
+
+       public Histogram(int numBuckets) {
+           this.buckets = new AtomicIntegerArray(numBuckets);
+       }
+
+       public void recordValue(int value, int numBuckets) {
+           int bucketIndex = value % numBuckets;
+           buckets.incrementAndGet(bucketIndex);
+       }
+
+       public int getBucketCount(int bucketIndex) {
+           return buckets.get(bucketIndex);
+       }
+   }
+   ```
+
+4. Shared Resource Pool
+   ```java
+   public class ResourcePool {
+       private final AtomicIntegerArray available;
+
+       public ResourcePool(int poolSize) {
+           this.available = new AtomicIntegerArray(poolSize);
+           for (int i = 0; i < poolSize; i++) {
+               available.set(i, 1);  // 1 = available
+           }
+       }
+
+       public boolean acquire(int resourceId) {
+           return available.compareAndSet(resourceId, 1, 0);
+       }
+
+       public void release(int resourceId) {
+           available.set(resourceId, 1);
+       }
+   }
+   ```
+
+5. State Machine per Index
+   ```java
+   public class IndexedStateMachines {
+       private final AtomicIntegerArray states;
+
+       public IndexedStateMachines(int numMachines) {
+           this.states = new AtomicIntegerArray(numMachines);
+       }
+
+       public boolean transition(int index, int fromState, int toState) {
+           return states.compareAndSet(index, fromState, toState);
+       }
+
+       public int getState(int index) {
+           return states.get(index);
+       }
+   }
+   ```
+
+Best Practices:
+---------------
+1. Use for Per-Index Operations
+   - Each index represents independent state
+   - Thread-safe per-index access
+   - Simple and efficient
+
+2. Prefer compareAndSet() for Conditional Updates
+   - Ensures atomicity
+   - Returns success/failure
+   - Thread-safe without locks
+   - Handle CAS failure
+
+3. Use lazySet() When Appropriate
+   - When immediate visibility not required
+   - Performance-critical code
+   - Non-critical updates
+   - Understand trade-offs
+
+4. Validate Indices
+   - Always check array length
+   - Validate before access
+   - Handle out of bounds
+
+5. Handle ABA Problem
+   - Understand when ABA matters
+   - Use version tracking if needed
+   - Design algorithms to be ABA-safe
+
+6. Document Intent
+   - Comment on thread-safety guarantees
+   - Document per-index semantics
+   - Explain visibility requirements
+
+7. Test Thoroughly
+   - Unit tests for correctness
+   - Concurrency tests for thread-safety
+   - Test edge cases
+   - Test with multiple indices
+
+8. Monitor in Production
+   - Track CAS failure rates
+   - Monitor contention per index
+   - Profile under load
