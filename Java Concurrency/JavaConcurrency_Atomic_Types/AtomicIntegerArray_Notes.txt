@@ -612,3 +612,473 @@ Best Practices:
    - Track CAS failure rates
    - Monitor contention per index
    - Profile under load
+
+================================================================================
+PART 2: ADVANCED TOPICS
+================================================================================
+
+Performance Tuning:
+-------------------
+1. Contention Reduction Strategies
+   - Spread operations across multiple indices
+   - Use thread-local indices when possible
+   - Reduce frequency of updates to same index
+   - Batch operations
+   - Use lazySet() for non-critical updates
+
+2. Backoff Strategies
+   ```java
+   public void updateWithBackoff(AtomicIntegerArray array, int index, int newValue) {
+       int attempts = 0;
+       int current = array.get(index);
+       while (true) {
+           if (array.compareAndSet(index, current, newValue)) {
+               break;
+           }
+           attempts++;
+           current = array.get(index);
+           if (attempts < 5) {
+               Thread.yield();
+           } else if (attempts < 10) {
+               LockSupport.parkNanos(1000);
+           } else {
+               LockSupport.parkNanos(10000);
+           }
+       }
+   }
+   ```
+
+3. Index Striding
+   - Use stride pattern to reduce contention
+   - Thread i uses index i % stride
+   - Spreads access across array
+   - Reduces hot-spot contention
+
+4. Cache Line Padding
+   - AtomicIntegerArray elements are naturally spaced
+   - No additional padding needed
+   - JVM handles cache line alignment
+
+5. Read-Write Optimization
+   - Use regular array for read-heavy scenarios
+   - Use AtomicIntegerArray for write-heavy scenarios
+   - Consider copy-on-write for mixed workloads
+   - Profile to determine best approach
+
+Comparison with Other Mechanisms:
+---------------------------------
+AtomicIntegerArray vs Synchronized Array:
+- AtomicIntegerArray: lock-free, non-blocking per element
+- Synchronized array: can block threads
+- AtomicIntegerArray: better performance under low contention
+- Synchronized array: better under high contention
+- AtomicIntegerArray: no fairness guarantees
+- Synchronized array: provides fairness
+- AtomicIntegerArray: simpler for single element operations
+- Synchronized array: better for complex operations
+
+AtomicIntegerArray vs AtomicReferenceArray<Integer>:
+- AtomicIntegerArray: primitive int, less memory overhead
+- AtomicReferenceArray: object references, higher overhead
+- AtomicIntegerArray: faster for int operations
+- AtomicReferenceArray: more flexible (any object)
+- AtomicIntegerArray: no null values
+- AtomicReferenceArray: can hold null
+
+AtomicIntegerArray vs Multiple AtomicInteger:
+- AtomicIntegerArray: single array, simpler
+- Multiple AtomicInteger: multiple objects, more flexible
+- AtomicIntegerArray: contiguous memory, better cache locality
+- Multiple AtomicInteger: scattered memory
+- AtomicIntegerArray: fixed size
+- Multiple AtomicInteger: dynamic (add more as needed)
+
+Debugging AtomicIntegerArray Issues:
+------------------------------------
+Common Problems and Solutions:
+
+1. Stale Values at Index
+   - Cause: Not using AtomicIntegerArray for shared access
+   - Solution: Ensure all accesses go through AtomicIntegerArray
+   - Check: Look for direct array access
+
+2. Unexpected Value Changes
+   - Cause: Race conditions in compound operations
+   - Solution: Use compareAndSet for atomic updates
+   - Check: Review check-then-act patterns
+
+3. Performance Degradation
+   - Cause: High contention on specific index
+   - Solution: Spread operations, use backoff, consider alternatives
+   - Check: Profile CAS failure rates per index
+
+4. Visibility Issues
+   - Cause: Using lazySet() incorrectly
+   - Solution: Use set() when immediate visibility needed
+   - Check: Review lazySet() usage
+
+5. Index Out of Bounds
+   - Cause: Invalid index access
+   - Solution: Validate indices before access
+   - Check: Review index calculations
+
+6. ABA Problem
+   - Cause: Value changes between A and B
+   - Solution: Use version tracking or ABA-safe algorithms
+   - Check: Look for value reuse patterns
+
+Debugging Tools:
+- JConsole / VisualVM for monitoring
+- Thread dumps to see blocked threads
+- JFR (Java Flight Recorder) for profiling
+- Async profiler for CPU analysis
+- YourKit for detailed profiling
+
+Logging Array Changes:
+```java
+public class DebuggableArray {
+    private final AtomicIntegerArray array;
+
+    public void setIndex(int index, int value) {
+        int old = array.getAndSet(index, value);
+        log.debug("Index {} changed from {} to {}", index, old, value);
+    }
+
+    public boolean compareAndSetIndex(int index, int expected, int newValue) {
+        boolean result = array.compareAndSet(index, expected, newValue);
+        if (!result) {
+            log.warn("CAS failed at index {}: expected {}, actual {}",
+                index, expected, array.get(index));
+        }
+        return result;
+    }
+}
+```
+
+Testing AtomicIntegerArray Code:
+---------------------------------
+Unit Testing Strategies:
+
+1. Basic Functionality Tests
+   ```java
+   @Test
+   public void testSetAndGet() {
+       AtomicIntegerArray array = new AtomicIntegerArray(5);
+       array.set(0, 10);
+       assertEquals(10, array.get(0));
+   }
+   ```
+
+2. CompareAndSet Tests
+   ```java
+   @Test
+   public void testCompareAndSet() {
+       AtomicIntegerArray array = new AtomicIntegerArray(5);
+       array.set(0, 10);
+       assertTrue(array.compareAndSet(0, 10, 20));
+       assertFalse(array.compareAndSet(0, 10, 30));
+       assertEquals(20, array.get(0));
+   }
+   ```
+
+3. Concurrency Tests
+   ```java
+   @Test
+   public void testConcurrentAccess() throws InterruptedException {
+       AtomicIntegerArray array = new AtomicIntegerArray(5);
+       AtomicInteger successCount = new AtomicInteger(0);
+
+       ExecutorService executor = Executors.newFixedThreadPool(10);
+       for (int i = 0; i < 10; i++) {
+           executor.submit(() -> {
+               if (array.compareAndSet(0, 0, 1)) {
+                   successCount.incrementAndGet();
+               }
+           });
+       }
+
+       executor.shutdown();
+       executor.awaitTermination(5, TimeUnit.SECONDS);
+
+       assertEquals(1, successCount.get());
+   }
+   ```
+
+4. Multiple Index Tests
+   ```java
+   @Test
+   public void testMultipleIndices() throws InterruptedException {
+       AtomicIntegerArray array = new AtomicIntegerArray(5);
+       AtomicInteger[] counters = new AtomicInteger[5];
+
+       for (int i = 0; i < 5; i++) {
+           counters[i] = new AtomicInteger(0);
+       }
+
+       ExecutorService executor = Executors.newFixedThreadPool(10);
+       for (int i = 0; i < 10; i++) {
+           final int threadId = i % 5;
+           executor.submit(() -> {
+               array.incrementAndGet(threadId);
+               counters[threadId].incrementAndGet();
+           });
+       }
+
+       executor.shutdown();
+       executor.awaitTermination(5, TimeUnit.SECONDS);
+
+       for (int i = 0; i < 5; i++) {
+           assertEquals(counters[i].get(), array.get(i));
+       }
+   }
+   ```
+
+5. ABA Problem Tests
+   ```java
+   @Test
+   public void testABAProblem() {
+       AtomicIntegerArray array = new AtomicIntegerArray(5);
+       array.set(0, 10);
+
+       array.set(0, 20);
+       array.set(0, 10);
+
+       // CAS might succeed even though value changed
+       boolean success = array.compareAndSet(0, 10, 30);
+       assertTrue(success);  // This demonstrates ABA problem
+   }
+   ```
+
+Testing Frameworks:
+- JUnit for unit tests
+- TestNG for concurrent tests
+- JMH for performance benchmarks
+- JCStress for concurrency stress testing
+
+Real-World Complex Use Cases:
+-----------------------------
+1. Concurrent Hash Map Statistics
+   ```java
+   public class HashMapStats {
+       private final AtomicIntegerArray bucketStats;
+
+       public HashMapStats(int numBuckets) {
+           this.bucketStats = new AtomicIntegerArray(numBuckets);
+       }
+
+       public void recordAccess(int bucketIndex) {
+           bucketStats.incrementAndGet(bucketIndex);
+       }
+
+       public void recordCollision(int bucketIndex) {
+           bucketStats.addAndGet(bucketIndex, 1);
+       }
+
+       public int getBucketStats(int bucketIndex) {
+           return bucketStats.get(bucketIndex);
+       }
+   }
+   ```
+
+2. Load Balancer Statistics
+   ```java
+   public class LoadBalancerStats {
+       private final AtomicIntegerArray serverStats;
+
+       public LoadBalancerStats(int numServers) {
+           this.serverStats = new AtomicIntegerArray(numServers);
+       }
+
+       public void recordRequest(int serverIndex) {
+           serverStats.incrementAndGet(serverIndex);
+       }
+
+       public void recordError(int serverIndex) {
+           serverStats.addAndGet(serverIndex, 1000);
+       }
+
+       public int getRequestCount(int serverIndex) {
+           return serverStats.get(serverIndex);
+       }
+   }
+   ```
+
+3. Partitioned Counter
+   ```java
+   public class PartitionedCounter {
+      .private final AtomicIntegerArray partitions;
+       private final int numPartitions;
+
+       public PartitionedCounter(int numPartitions) {
+           this.numPartitions = numPartitions;
+           this.partitions = new AtomicIntegerArray(numPartitions);
+       }
+
+       public void increment() {
+           int partition = ThreadLocalRandom.current().nextInt(numPartitions);
+           partitions.incrementAndGet(partition);
+       }
+
+       public long sum() {
+           long total = 0;
+           for (int i = 0; i < numPartitions; i++) {
+               total += partitions.get(i);
+           }
+           return total;
+       }
+   }
+   ```
+
+4. Rate Limiter per Key
+   ```java
+   public class RateLimiter {
+       private final AtomicIntegerArray counters;
+       private final int maxRequests;
+
+       public RateLimiter(int numKeys, int maxRequests) {
+           this.counters = new AtomicIntegerArray(numKeys);
+           this.maxRequests = maxRequests;
+       }
+
+       public boolean allowRequest(int keyIndex) {
+           int current = counters.get(keyIndex);
+           if (current < maxRequests) {
+               return counters.compareAndSet(keyIndex, current, current + 1);
+           }
+           return false;
+       }
+
+       public void reset(int keyIndex) {
+           counters.set(keyIndex, 0);
+       }
+   }
+   ```
+
+5. Work Queue per Thread
+   ```java
+   public class WorkQueueStats {
+       private final AtomicIntegerArray queueSizes;
+
+       public WorkQueueStats(int numThreads) {
+           this.queueSizes = new AtomicIntegerArray(numThreads);
+       }
+
+       public void enqueue(int threadIndex) {
+           queueSizes.incrementAndGet(threadIndex);
+       }
+
+       public void dequeue(int threadIndex) {
+           queueSizes.decrementAndGet(threadIndex);
+       }
+
+       public int getQueueSize(int threadIndex) {
+           return queueSizes.get(threadIndex);
+       }
+   }
+   ```
+
+Anti-Patterns to Avoid:
+-----------------------
+1. Using AtomicIntegerArray for Whole-Array Operations
+   WRONG:
+   ```java
+   AtomicIntegerArray array = new AtomicIntegerArray(5);
+   // Assuming whole array operation is atomic
+   ```
+   RIGHT: Each element operation is atomic, not whole array
+
+2. Ignoring CAS Return Value
+   WRONG:
+   ```java
+   array.compareAndSet(0, expected, newValue);
+   // Assumes it succeeded
+   ```
+   RIGHT: Check return value and handle failure
+
+3. Using lazySet() for Critical State
+   WRONG:
+   ```java
+   array.lazySet(0, newValue);
+   // Other threads might not see this immediately
+   ```
+   RIGHT: Use set() for critical element changes
+
+4. Compound Operations Without Sync
+   WRONG:
+   ```java
+   if (array.get(0) == 0) {
+       doSomething();
+       array.set(0, 1);
+   }
+   ```
+   RIGHT: Use compareAndSet or additional synchronization
+
+5. Mixing Atomic and Non-Atomic Access
+   WRONG:
+   ```java
+   int[] regularArray;
+   AtomicIntegerArray atomicArray;
+   // Mixing access patterns
+   ```
+   RIGHT: Use AtomicIntegerArray for all shared access
+
+6. Assuming Index Independence for Compound Operations
+   WRONG:
+   ```java
+   // Assuming operations on multiple indices are atomic
+   array.set(0, 1);
+   array.set(1, 2);
+   ```
+   RIGHT: Each index operation is independent
+
+7. Not Handling ABA Problem
+   WRONG:
+   ```java
+   // In algorithms where ABA matters
+   array.compareAndSet(0, expected, newValue);
+   ```
+   RIGHT: Use version tracking or ABA-safe algorithms
+
+Summary:
+--------
+AtomicIntegerArray is a powerful tool for thread-safe array operations:
+- Lock-free using CAS mechanism per element
+- Excellent performance under low to medium contention
+- Simple API for atomic array element operations
+- Provides visibility guarantees per element
+- Ideal for per-index counters and statistics
+- Supports lazySet for performance optimization
+- ABA problem can occur on individual elements
+- Not suitable for whole-array operations
+- Understand limitations and use cases
+- Test thoroughly for correctness
+- Monitor performance in production
+
+Key Takeaways:
+- Use for per-index atomic operations
+- Prefer compareAndSet for conditional updates
+- Use lazySet() when immediate visibility not required
+- Understand ABA problem and solutions
+- Each element operates independently
+- Test concurrent code thoroughly
+- Monitor and tune based on workload
+- Validate indices before access
+
+When to Choose AtomicIntegerArray:
+- Per-index counters and statistics
+- Shared arrays with independent elements
+- Concurrent algorithms using arrays
+- Statistics collection per category
+- State management per index
+- Low-contention scenarios per index
+
+When to Choose Alternatives:
+- Whole-array operations: use synchronized or locks
+- Dynamic arrays: use concurrent collections
+- High-contention on single index: use striped approach
+- Complex state: use custom synchronization
+- Object references: use AtomicReferenceArray
+
+================================================================================
+END OF NOTES
+================================================================================
